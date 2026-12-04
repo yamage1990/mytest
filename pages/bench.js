@@ -1214,12 +1214,23 @@
   let stateVersion = 0;
   let pushBusy = 0;
   let pushChain = Promise.resolve();
+  let apiBase = false;
+  let localDirty = false;
+  function apiUrl(path) {
+    return apiBase + path;
+  }
   function pushState() {
     const body = JSON.stringify(snapshot());
     try { localStorage.setItem(DB_KEY, body); } catch (err) { /* private mode */ }
+    if (apiBase === null) return Promise.resolve();
+    if (apiBase === false) {
+      localDirty = true;
+      return Promise.resolve();
+    }
+    localDirty = false;
     pushBusy += 1;
     const job = pushChain.then(function () {
-      return fetch("/api/state", {
+      return fetch(apiUrl("/api/state"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: body
@@ -1231,7 +1242,7 @@
       });
     });
     pushChain = job.catch(function () {
-      toast("列表已更新，但没写进本机接口");
+      apiBase = null;
     });
     job.then(function () { pushBusy -= 1; }, function () { pushBusy -= 1; });
     return job;
@@ -1247,16 +1258,27 @@
     } catch (err) { /* keep seed data */ }
   }
   function bootServer() {
-    fetch("/api/state", { cache: "no-store" }).then(function (res) {
-      if (!res.ok) throw new Error(String(res.status));
+    const origin = location.protocol === "file:" ? "http://127.0.0.1:8765" : "";
+    fetch(origin + "/api/health", { cache: "no-store" }).then(function (res) {
+      if (!res.ok) throw new Error("offline");
+      apiBase = origin;
+      if (localDirty) {
+        pushState();
+        return null;
+      }
+      return fetch(apiUrl("/api/state"), { cache: "no-store" });
+    }).then(function (res) {
+      if (!res) return null;
+      if (!res.ok) throw new Error("offline");
       return res.json();
     }).then(function (data) {
-      const ready = data && Array.isArray(data.customers) && data.customers.length;
+      if (!data) return;
+      const ready = Array.isArray(data.customers) && data.customers.length;
       if (!ready) {
         pushState();
         return;
       }
-      if (pushBusy) return;
+      if (pushBusy || localDirty) return;
       applySnapshot(data);
       stateVersion = data.version || 0;
       saveLocalOnly();
@@ -1264,14 +1286,14 @@
       renderTabs();
       renderStage();
     }).catch(function () {
-      toast("本机接口没连上，添加暂时只留在这一页");
+      apiBase = null;
     });
   }
   function pullServer() {
-    if (pushBusy || document.getElementById("record-mask")) return;
+    if (typeof apiBase !== "string" || pushBusy || document.getElementById("record-mask")) return;
     const active = document.activeElement;
     if (active && active.matches && active.matches("input, textarea, select")) return;
-    fetch("/api/state", { cache: "no-store" }).then(function (res) {
+    fetch(apiUrl("/api/state"), { cache: "no-store" }).then(function (res) {
       if (!res.ok) return null;
       return res.json();
     }).then(function (data) {
